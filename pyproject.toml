@@ -45,8 +45,8 @@ dev = [
   "psycopg[binary]>=3.2,<4",
   "build",
   "twine",
-  "mypy==2.4.1",
-  "ruff==0.17.6",
+  "mypy==2.5.0",
+  "ruff==0.17.8",
 ]
 
 [tool.hatch.build.targets.wheel]
