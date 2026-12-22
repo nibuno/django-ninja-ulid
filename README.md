@@ -311,6 +311,49 @@ assert isinstance(value, ULID)
 assert adapter.dump_python(value) == "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 ```
 
+### Constructing a schema from a string in typed code
+
+The static type of an `ApiULID` field is `ULID`. Runtime validation accepts
+a string, but a type checker may reject `Identifier(id=text)` when
+`text` is a `str`. Validate the whole mapping with `model_validate`, or
+validate the field before calling the typed constructor:
+
+```python
+from ninja import Schema
+from pydantic import TypeAdapter
+
+from django_ninja_ulid import ApiULID
+
+
+class Identifier(Schema):
+    id: ApiULID
+
+
+text = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+from_mapping = Identifier.model_validate({"id": text})
+from_adapter = Identifier(id=TypeAdapter(ApiULID).validate_python(text))
+```
+
+Both results have an `id` of type `ULID`. These examples do not require a
+type-checker plugin.
+
+For ordinary Pydantic `BaseModel` subclasses, you can configure the
+[Pydantic mypy plugin](https://pydantic.dev/docs/validation/latest/integrations/dev-tools/mypy/#init_typed) in your project's `pyproject.toml`:
+
+```toml
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_typed = false
+```
+
+This relaxes mypy's constructor parameter types for non-strict Pydantic
+models. It does not change validation, field types, or Pyright's behavior.
+With the project's locked Django Ninja and mypy versions, this setting does
+not make `Identifier(id=text)` type-check. For Ninja schemas, use one of the
+two explicit validation examples above.
+
 ## Troubleshooting
 
 Importing `django_ninja_ulid.orm` loads Ninja's settings. With the `orm` extra installed and no Django settings configured, `python -c "import django_ninja_ulid.orm"` raises a Pydantic `ValidationError` in Ninja 1.7.1. Its first error includes `ImproperlyConfigured: Requested setting NINJA_PAGINATION_CLASS, but settings are not configured.`
