@@ -19,6 +19,19 @@ class ItemResponse(BaseModel):
     tags: Annotated[list[ApiULID], normalize_related_ids]
 
 
+class Identifier(Schema):
+    id: ApiULID
+
+
+def check_identifier_creation() -> None:
+    text = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    from_mapping = Identifier.model_validate({"id": text})
+    from_adapter = Identifier(id=TypeAdapter(ApiULID).validate_python(text))
+
+    assert_type(from_mapping.id, ULID)
+    assert_type(from_adapter.id, ULID)
+
+
 def check_public_api(model: type[models.Model]) -> None:
     text = "01arz3ndektsv4rrffq69g5fav"
     item = ItemResponse.model_validate({"id": text, "tags": [text]})
