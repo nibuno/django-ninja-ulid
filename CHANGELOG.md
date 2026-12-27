@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased / 未公開
+
+### Documentation / 文書
+
+- Documented how to load only the primary keys of many-to-many objects with `Prefetch` and `only`.
+
+  READMEに、`Prefetch`と`only`で多対多の関連先の主キーだけを読み込む方法を追加。
+
 ## 0.2.0 — 2026-11-23
 
 ### Breaking changes / 互換性のない変更

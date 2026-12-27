@@ -165,6 +165,22 @@ In `catalog/models.py`, define `Tag` before `Item` and give it the same ULID pri
 
 Replace the detail endpoint's lookup with `get_object_or_404(Item.objects.prefetch_related("tags"), pk=item_id)`. For lists of items, use `prefetch_related("tags")` on the queryset to avoid a separate tag query for each item. The schema helper does not optimize queries automatically.
 
+`prefetch_related("tags")` loads every column of the related tags. If `Tag` has other fields and the response needs only the IDs, use this queryset in `catalog/api.py` instead:
+
+```python
+from django.db.models import Prefetch
+
+from .models import Item, Tag
+
+items = Item.objects.prefetch_related(
+    Prefetch("tags", queryset=Tag.objects.only("pk"))
+)
+```
+
+Pass it to the detail endpoint as `get_object_or_404(items, pk=item_id)`, or return `items.all()` from a list endpoint. Returning `items` itself would reuse the first request's results. Do not add it to a queryset that already has `prefetch_related("tags")`; Django raises `ValueError`.
+
+Reading a field that was not loaded, such as a tag's name, runs an extra query for each tag. Use `prefetch_related("tags")` when you need those fields.
+
 | Selected field | Response behavior |
 |---|---|
 | ULIDField or ULID foreign key with `null=False` | Key is always included; value is not null |
