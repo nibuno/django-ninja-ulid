@@ -118,6 +118,26 @@ def test_mutant_names_do_not_depend_on_error_messages():
     assert set(harness.mutations(source, "m.py")) == set(harness.mutations(source.replace("old", "new"), "m.py"))
 
 
+def test_base_branch_tests_that_fail_or_disappear_are_reported(tmp_path):
+    report = tmp_path / "report.xml"
+    report.write_text(
+        "<testsuites><testsuite>"
+        "<testcase classname='t' name='ok'/><testcase classname='t' name='gone'/>"
+        "<testcase classname='t' name='bad'><failure/></testcase>"
+        "<testcase classname='t' name='broken'><error/></testcase>"
+        "<testcase classname='t' name='skipped'><skipped/></testcase>"
+        "</testsuite></testsuites>"
+    )
+    passed, failed = harness.outcomes(report)
+    assert (passed, failed) == ({"t::ok", "t::gone"}, {"t::bad", "t::broken"})
+    assert harness.compare_with_base(passed, set(), passed | {"t::new"}) == []
+    assert harness.compare_with_base(passed, failed, {"t::ok"}) == [
+        "base branch test fails with this change: t::bad",
+        "base branch test fails with this change: t::broken",
+        "base branch test no longer runs or passes: t::gone",
+    ]
+
+
 def test_mutants_change_behavior_and_have_line_independent_names():
     source = "def pick(x):\n    if not x:\n        raise ValueError('empty')\n    return x == 1\n"
     mutants = harness.mutations(source, "m.py")

@@ -3,7 +3,8 @@
     uv run --locked --extra orm python scripts/harness/check.py
 
 Exit codes: 0 = passed, 1 = a check failed, 2 = passed, but a person must review
-the change because it touches the checks themselves or existing tests.
+the change because it touches the checks themselves or existing tests, or because
+tests from the base branch no longer pass.
 
 Results are also written to local-checks/harness.json. The script only reads the
 repository; mutants run in a temporary copy.
@@ -11,16 +12,19 @@ repository; mutants run in a temporary copy.
 
 import argparse
 import ast
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
 import venv
+import xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -208,8 +212,8 @@ def check_weakening(base):
         for path in sorted(set(filter(None, changed))):
             before = after = None
             if path.endswith((".py", ".toml")):
-                before = git("show", f"{commit}:{path}") if path in existing else None
-                after = (ROOT / path).read_text(encoding="utf-8") if (ROOT / path).is_file() else None
+                before = git("show", f"{commit}:{path}").removeprefix("\ufeff") if path in existing else None
+                after = (ROOT / path).read_text(encoding="utf-8-sig") if (ROOT / path).is_file() else None
             else:  # Only existence matters, and the content may be binary.
                 before = "" if path in existing else None
                 after = "" if (ROOT / path).is_file() else None
@@ -218,6 +222,108 @@ def check_weakening(base):
         message = getattr(error, "stderr", None) or str(error)
         return result("weakening", "failed", [message.strip()], started)
     return result("weakening", "review" if findings else "passed", findings, started)
+
+
+# --- Isolated copies -------------------------------------------------------
+
+
+def copy_repository(destination, prefix=""):
+    for name in git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0"):
+        if name and name.startswith(prefix) and (ROOT / name).is_file():
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+
+
+def make_environment(folder, copy):
+    """Create an environment that imports the package from the copy.
+
+    PYTHONPATH is not enough: tests that start `python -I` ignore it and would
+    import the unmodified package installed in the current environment.
+    """
+    venv.EnvBuilder(symlinks=os.name != "nt", with_pip=False).create(folder)
+    python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    packages = next(folder.glob("[Ll]ib/**/site-packages"))
+    # Search paths listed here are not scanned for .pth files, so an editable
+    # installation of the package cannot take precedence over the copy.
+    installed = [path for path in sys.path if Path(path).name in {"site-packages", "dist-packages"}]
+    paths = [str(copy / "src"), *installed]
+    (packages / "harness.pth").write_text("\n".join(paths) + "\n", encoding="utf-8")
+    return python
+
+
+def test_environment():
+    environment = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    # Mutants share one machine, so never point them at one shared server.
+    return {**environment, "PYTHONDONTWRITEBYTECODE": "1", "ULID_TEST_DATABASE": "sqlite"}
+
+
+def imports_copy(python, copy):
+    """Check the import that isolated test processes see."""
+    code = "import django_ninja_ulid as package; print(package.__file__)"
+    process = subprocess.run(
+        [str(python), "-I", "-c", code], encoding="utf-8", capture_output=True
+    )
+    return process.returncode == 0 and Path(process.stdout.strip()).is_relative_to(copy)
+
+
+# --- Tests from the base branch ---------------------------------------------
+
+
+def outcomes(report):
+    """Split the tests in a JUnit report into (passed, failed) names."""
+    passed, failed = set(), set()
+    for case in ET.parse(report).getroot().iter("testcase"):
+        name = f"{case.get('classname')}::{case.get('name')}"
+        if case.find("failure") is not None or case.find("error") is not None:
+            failed.add(name)
+        elif case.find("skipped") is None:
+            passed.add(name)
+    return passed, failed
+
+
+def compare_with_base(base_passed, base_failed, passed):
+    """Explain which guarantees of the base branch's tests the change loses."""
+    reasons = [f"base branch test fails with this change: {name}" for name in sorted(base_failed)]
+    missing = sorted(base_passed - passed)
+    return reasons + [f"base branch test no longer runs or passes: {name}" for name in missing]
+
+
+def check_base_tests(base, report):
+    """Run the base branch's tests against the changed package.
+
+    The change cannot weaken these tests, however it edits its own. A failure can
+    also be an intended change of behavior, so a person decides.
+    """
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="ulid-harness-") as folder:
+        workspace = Path(folder).resolve()
+        copy, base_report = workspace / "base", workspace / "base.xml"
+        try:
+            commit = git("merge-base", base, "HEAD").strip()
+            archive = subprocess.run(
+                ["git", "archive", commit], cwd=ROOT, capture_output=True, check=True
+            ).stdout
+        except subprocess.CalledProcessError as error:
+            return result("base tests", "failed", [str(error)], started)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            members = [member for member in tar if not member.name.startswith("src/")]
+            tar.extractall(copy, members=members, filter="data")
+        copy_repository(copy, prefix="src/")
+        python = make_environment(workspace / "env", copy)
+        if not imports_copy(python, copy):
+            return result("base tests", "failed", ["tests do not import the copied package"], started)
+        command = [str(python), *PYTEST[1:], f"--junitxml={base_report}"]
+        try:
+            subprocess.run(
+                command, cwd=copy, env=test_environment(), capture_output=True, timeout=STEP_TIMEOUT
+            )
+        except subprocess.TimeoutExpired:
+            return result("base tests", "failed", [f"timed out after {STEP_TIMEOUT}s"], started)
+        if not base_report.exists():
+            return result("base tests", "failed", ["pytest wrote no report"], started)
+        reasons = compare_with_base(*outcomes(base_report), outcomes(report)[0])
+    return result("base tests", "review" if reasons else "passed", reasons, started)
 
 
 # --- Mutation tests --------------------------------------------------------
@@ -294,37 +400,6 @@ def mutate(tree, node, variant):
     return None
 
 
-def copy_repository(destination):
-    for name in git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0"):
-        if name and (ROOT / name).is_file():
-            target = destination / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, target)
-
-
-def make_environment(folder, copy):
-    """Create an environment that imports the package from the copy.
-
-    PYTHONPATH is not enough: tests that start `python -I` ignore it and would
-    import the unmodified package installed in the current environment.
-    """
-    venv.EnvBuilder(symlinks=os.name != "nt", with_pip=False).create(folder)
-    python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    packages = next(folder.glob("[Ll]ib/**/site-packages"))
-    # Search paths listed here are not scanned for .pth files, so an editable
-    # installation of the package cannot take precedence over the copy.
-    installed = [path for path in sys.path if Path(path).name in {"site-packages", "dist-packages"}]
-    paths = [str(copy / "src"), *installed]
-    (packages / "harness.pth").write_text("\n".join(paths) + "\n", encoding="utf-8")
-    return python
-
-
-def test_environment():
-    environment = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-    # Mutants share one machine, so never point them at one shared server.
-    return {**environment, "PYTHONDONTWRITEBYTECODE": "1", "ULID_TEST_DATABASE": "sqlite"}
-
-
 def tests_pass(python, copy, timeout):
     command = [str(python), *PYTEST[1:], "-x"]
     try:
@@ -334,15 +409,6 @@ def tests_pass(python, copy, timeout):
     except subprocess.TimeoutExpired:
         return False
     return process.returncode == 0
-
-
-def imports_copy(python, copy):
-    """Check the import that isolated test processes see."""
-    code = "import django_ninja_ulid as package; print(package.__file__)"
-    process = subprocess.run(
-        [str(python), "-I", "-c", code], encoding="utf-8", capture_output=True
-    )
-    return process.returncode == 0 and Path(process.stdout.strip()).is_relative_to(copy)
 
 
 def compare_survivors(survivors, mutants, known):
@@ -386,7 +452,7 @@ def check_mutations(jobs):
 
         mutants = {}
         for file in sorted((original / PACKAGE).glob("*.py")):
-            for key, source in mutations(file.read_text(encoding="utf-8"), file.name).items():
+            for key, source in mutations(file.read_text(encoding="utf-8-sig"), file.name).items():
                 mutants[key] = (f"{PACKAGE}/{file.name}", source)
         work = [(number, *mutant) for number, mutant in enumerate(mutants.values())]
         with ThreadPoolExecutor(jobs) as pool:
@@ -421,18 +487,22 @@ def main():
     args = parser.parse_args()
     sys.stdout.reconfigure(errors="backslashreplace")
 
-    with ThreadPoolExecutor() as pool:
-        futures = [
-            pool.submit(run_command, "lint", [sys.executable, "-m", "ruff", "check", "."]),
-            pool.submit(run_command, "types", [sys.executable, "-m", "mypy"]),
-            pool.submit(run_command, "tests", PYTEST),
-            pool.submit(check_weakening, args.base),
-        ]
-        results = [future.result() for future in futures]
-    if results[2]["status"] == "passed":
-        results.append(check_mutations(args.jobs))
-    else:
-        results.append(result("mutation", "skipped", ["tests must pass first"]))
+    with tempfile.TemporaryDirectory(prefix="ulid-harness-") as folder:
+        report = Path(folder) / "tests.xml"
+        with ThreadPoolExecutor() as pool:
+            futures = [
+                pool.submit(run_command, "lint", [sys.executable, "-m", "ruff", "check", "."]),
+                pool.submit(run_command, "types", [sys.executable, "-m", "mypy"]),
+                pool.submit(run_command, "tests", [*PYTEST, f"--junitxml={report}"]),
+                pool.submit(check_weakening, args.base),
+            ]
+            results = [future.result() for future in futures]
+        if results[2]["status"] == "passed":
+            results.append(check_base_tests(args.base, report))
+            results.append(check_mutations(args.jobs))
+        else:
+            results.append(result("base tests", "skipped", ["tests must pass first"]))
+            results.append(result("mutation", "skipped", ["tests must pass first"]))
 
     status, code = verdict(results)
     for item in results:
