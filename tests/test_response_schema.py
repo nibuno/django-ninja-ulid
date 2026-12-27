@@ -350,7 +350,7 @@ def test_readme_prefetch_loads_only_related_primary_keys(item, django_assert_num
     other.tags.add(Tag.objects.create(name="second"))
     schema = create_ulid_response_schema(Item, name="PrefetchedPrimaryKeys", fields=["id", "tags"])
     expected = {str(row.pk): {str(tag.pk) for tag in row.tags.all()} for row in Item.objects.all()}
-    queryset = Item.objects.prefetch_related(models.Prefetch("tags", queryset=Tag.objects.only("id")))
+    queryset = Item.objects.prefetch_related(models.Prefetch("tags", queryset=Tag.objects.only("pk")))
     with django_assert_num_queries(2) as queries:
         rows = [schema.model_validate(row).model_dump() for row in queryset]
     assert {row["id"]: set(row["tags"]) for row in rows} == expected
