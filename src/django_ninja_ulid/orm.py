@@ -19,7 +19,8 @@ except ModuleNotFoundError as error:
 from django.db import models
 from ninja import Schema
 from ninja.orm import create_schema
-from pydantic import BeforeValidator, Field, WithJsonSchema
+from ninja.schema import DjangoGetter
+from pydantic import BeforeValidator, Field, WithJsonSchema, model_validator
 
 from ._types import _ULID_INPUT_SCHEMA, ApiULID
 
@@ -39,11 +40,35 @@ _ResponseULID = Annotated[
 def related_ids(value: Any) -> Any:
     if isinstance(value, models.Manager):
         value = value.all()
+        # Only a prefetched queryset already has its results.
+        if value._result_cache is None:
+            return list(value.values_list("pk", flat=True))
     if isinstance(value, models.QuerySet):
         value = list(value)
     if isinstance(value, (list, tuple)):
         return [item.pk if isinstance(item, models.Model) else item for item in value]
     return value
+
+
+_RELATED_IDS = BeforeValidator(related_ids)
+
+
+# A comment, not a docstring: this class must not add an API description.
+#
+# Ninja turns a Manager into a list of complete model instances before field
+# validators run. Set the IDs on its getter first, so that it does not load them.
+class _ResponseSchema(Schema):
+    @model_validator(mode="before")
+    @classmethod
+    def _read_related_ids(cls, values: Any) -> Any:
+        if isinstance(values, DjangoGetter):
+            for name, field in cls.model_fields.items():
+                # Subclasses can replace the field or add a Ninja resolver.
+                if _RELATED_IDS in field.metadata and not hasattr(cls, f"resolve_{name}"):
+                    source = getattr(values._obj, name, None)
+                    if isinstance(source, models.Manager):
+                        setattr(values, name, related_ids(source))
+        return values
 
 
 def _ulid_target(field: models.Field) -> models.Field:
@@ -91,7 +116,7 @@ def create_ulid_response_schema(
             continue
         annotation: Any
         if field.many_to_many:
-            annotation = Annotated[list[_ResponseULID], BeforeValidator(related_ids)]
+            annotation = Annotated[list[_ResponseULID], _RELATED_IDS]
         else:
             annotation = _ResponseULID | None if field.null else _ResponseULID
 
@@ -110,4 +135,6 @@ def create_ulid_response_schema(
                 ),
             )
         )
-    return create_schema(model, name=name, fields=fields, custom_fields=overrides)
+    return create_schema(
+        model, name=name, fields=fields, custom_fields=overrides, base_class=_ResponseSchema
+    )

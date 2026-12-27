@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased / 未公開
+
+### Fixes / 修正
+
+- Without `prefetch_related`, response schemas from `create_ulid_response_schema` and direct calls to `related_ids` now read only the primary keys of many-to-many objects instead of every column. Hand-written Ninja schemas still load every column, because Ninja evaluates the relation before `related_ids` runs.
+
+  `prefetch_related`を使わない場合に、`create_ulid_response_schema`の応答Schemaと`related_ids`の直接の呼び出しが、多対多の関連先を全列ではなく主キーだけ読むように修正。手書きのNinja Schemaでは、`related_ids`より先にNinjaが関連先を読み込むため、引き続き全列を読みます。
+
 ## 0.2.0 — 2026-11-23
 
 ### Breaking changes / 互換性のない変更

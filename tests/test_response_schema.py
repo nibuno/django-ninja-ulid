@@ -6,13 +6,14 @@ from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 from django.test.utils import isolate_apps
 from django.utils.translation import gettext_lazy as _
+from ninja import Schema
 from pydantic import TypeAdapter, ValidationError
 from ulid import ULID
 from ulid_django.models import ULIDField
 
-from poc.adapter import ApiULID, create_ulid_response_schema
+from poc.adapter import ApiULID, create_ulid_response_schema, related_ids
 from poc.api import api
-from poc.models import Collection, CollectionItem, Item, Owner
+from poc.models import Collection, CollectionItem, Item, Owner, Tag
 from poc.schemas import AdaptedItem
 
 SAMPLE = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -343,3 +344,64 @@ def test_single_mode_serialization_alias_matches_openapi():
     observed = observe_serialization_alias()
     assert observed["responses"]["aliased"] == {"status": 200, "body": {"alias1": "foo", "alias2": "bar"}}
     assert set(observed["documented_properties"]["aliased"]) == {"alias1", "alias2"}
+
+
+@pytest.fixture
+def unprefetched_item(item, monkeypatch):
+    monkeypatch.setattr(Tag._meta, "ordering", ["-name"])
+    item.tags.add(Tag.objects.create(name="aaa"), Tag.objects.create(name="zzz"))
+    return Item.objects.get(pk=item.pk)
+
+
+@pytest.mark.parametrize("through_schema", [True, False])
+def test_related_ids_without_prefetch_select_only_the_primary_key(
+    unprefetched_item, through_schema, django_assert_num_queries
+):
+    schema = create_ulid_response_schema(Item, name="PrimaryKeyQuery", fields=["tags"])
+    expected = [tag.pk for tag in unprefetched_item.tags.all()]
+    with django_assert_num_queries(1) as queries:
+        if through_schema:
+            result = schema.model_validate(unprefetched_item).tags
+        else:
+            result = related_ids(unprefetched_item.tags)
+    assert len(expected) >= 3
+    assert result == expected
+    assert '"name"' not in queries[0]["sql"].split(" FROM ")[0]
+
+
+def test_related_ids_reuse_prefetched_objects(item, django_assert_num_queries):
+    expected = [tag.pk for tag in item.tags.all()]
+    with django_assert_num_queries(0):
+        assert related_ids(item.tags) == expected
+
+
+def test_subclass_can_replace_related_ids(unprefetched_item, django_assert_num_queries):
+    schema = create_ulid_response_schema(Item, name="ReplaceableTags", fields=["tags"])
+
+    class TagOut(Schema):
+        name: str
+
+    class Nested(schema):
+        tags: list[TagOut]
+
+    class Resolved(schema):
+        @staticmethod
+        def resolve_tags(obj):
+            return [SAMPLE]
+
+    with django_assert_num_queries(1):
+        names = [tag.name for tag in Nested.model_validate(unprefetched_item).tags]
+    assert names[0] == "zzz" and names[-1] == "aaa"
+    with django_assert_num_queries(0):
+        assert Resolved.model_validate(unprefetched_item).model_dump() == {"tags": [SAMPLE]}
+
+
+def test_subclass_that_forbids_extra_fields_accepts_model_instances(unprefetched_item):
+    schema = create_ulid_response_schema(Item, name="StrictTags", fields=["tags"])
+
+    class Strict(schema, extra="forbid"):
+        pass
+
+    # Ninja validates the plain instance once before wrapping it in its getter.
+    expected = [str(tag.pk) for tag in unprefetched_item.tags.all()]
+    assert Strict.model_validate(unprefetched_item).model_dump() == {"tags": expected}

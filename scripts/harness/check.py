@@ -38,8 +38,6 @@ PYTEST = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 # Mutants the test suite does not detect, with the reason each is tolerated.
 # Remove an entry once a test detects it. Adding one needs human review.
 KNOWN_SURVIVORS = {
-    "orm.py:related_ids: if isinstance(value, models.Manager): [never]": "gap: Ninja converts managers to lists first; direct use is untested",
-    "orm.py:related_ids: if isinstance(value, models.QuerySet): [never]": "gap: Ninja converts querysets to lists first; direct use is untested",
     "orm.py:_ulid_target: if isinstance(target, models.CompositePrimaryKey): [never]": "gap: relation to a composite key is untested; Django's checks also reject it",
     "orm.py:_ulid_target: raise ValueError(...) when isinstance(target, models.CompositePrimaryKey) [removed]": "gap: relation to a composite key is untested; Django's checks also reject it",
     "orm.py:create_ulid_response_schema: str(field.help_text) if field.help_text else None [always]": "gap: the description for an empty help_text is untested",
