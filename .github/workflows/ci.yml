@@ -38,6 +38,45 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy
 
+  harness:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The check compares the change with its base branch.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --extra orm
+      - name: Check the change
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          code=0
+          uv run --locked --extra orm python scripts/harness/check.py \
+            --base "origin/$BASE_REF" --jobs "$(nproc)" > "$RUNNER_TEMP/harness.txt" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/harness.txt"
+          { echo '```text'; cat "$RUNNER_TEMP/harness.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # Exit code 2 asks for human review: warn without failing the job. Python
+          # and uv also exit with 2 on errors, so require the recorded verdict too.
+          if [ "$code" -eq 2 ] && jq -e '.status == "review"' local-checks/harness.json > /dev/null; then
+            jq -r '.checks[] | select(.status == "review") | .details[]
+              | "::warning title=Human review needed::" + gsub("%"; "%25")' local-checks/harness.json
+            code=0
+          fi
+          exit "$code"
+
   dependency-bounds:
     name: ${{ matrix.bound }} dependencies / Python ${{ matrix.python }}
     runs-on: ubuntu-latest
