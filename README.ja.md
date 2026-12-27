@@ -165,6 +165,20 @@ ownerを設定した場合、`owner`には関連先のULID文字列が入りま�
 
 取得処理は`get_object_or_404(Item.objects.prefetch_related("tags"), pk=item_id)`に置き換えます。一覧を返す場合も、QuerySetに`prefetch_related("tags")`を指定すると、Itemごとにタグを取得するクエリを避けられます。Schemaの生成関数は、クエリの最適化を自動では行いません。
 
+`prefetch_related("tags")`は、関連先のタグを全列読み込みます。応答にIDだけが必要な場合は、読み込む列を主キーに絞れます。
+
+```python
+from django.db.models import Prefetch
+
+from .models import Item, Tag
+
+items = Item.objects.prefetch_related(
+    Prefetch("tags", queryset=Tag.objects.only("id"))
+)
+```
+
+このタグの名前など、ほかのフィールドを読むと、タグごとに追加のクエリが発生します。それらのフィールドも使う場合は、`prefetch_related("tags")`を使います。
+
 | 選択したフィールド | 応答での扱い |
 |---|---|
 | ULIDField・ULIDへの外部キー（`null=False`） | キーは常に含まれる。値はnullにならない |
