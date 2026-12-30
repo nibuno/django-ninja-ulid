@@ -311,6 +311,48 @@ assert isinstance(value, ULID)
 assert adapter.dump_python(value) == "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 ```
 
+### 型チェックを使うコードで文字列からSchemaを作る
+
+`ApiULID`フィールドの静的な型は`ULID`です。実行時の検証では文字列を
+受け付けますが、`text`が`str`の場合、型チェッカーは`Identifier(id=text)`を
+エラーとすることがあります。`model_validate`で辞書全体を検証するか、
+コンストラクターに渡す前に`TypeAdapter`でフィールドの値を検証します。
+
+```python
+from ninja import Schema
+from pydantic import TypeAdapter
+
+from django_ninja_ulid import ApiULID
+
+
+class Identifier(Schema):
+    id: ApiULID
+
+
+text = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+from_mapping = Identifier.model_validate({"id": text})
+from_adapter = Identifier(id=TypeAdapter(ApiULID).validate_python(text))
+```
+
+どちらの例でも`id`の型は`ULID`です。型チェック用のプラグインは不要です。
+
+通常のPydanticの`BaseModel`を使う場合は、利用側の
+`pyproject.toml`で[Pydanticのmypyプラグイン](https://pydantic.dev/docs/validation/latest/integrations/dev-tools/mypy/#init_typed)を次のように設定できます。
+
+```toml
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_typed = false
+```
+
+この設定は、厳格モードではないPydanticモデルのコンストラクター引数に対する
+mypyの型チェックを緩めます。実行時の検証、フィールドの型、Pyrightの
+挙動は変わりません。このプロジェクトで固定しているDjango Ninjaとmypyの
+バージョンでは、この設定を使っても`Identifier(id=text)`は型チェックを
+通りません。NinjaのSchemaでは、上記の2つの検証方法のどちらかを使ってください。
+
 ## トラブルシューティング
 
 `django_ninja_ulid.orm`をimportすると、NinjaがDjangoの設定を読み込みます。`orm` extraをインストールしていても、Djangoが未設定の状態で`python -c "import django_ninja_ulid.orm"`を実行すると、Ninja 1.7.1ではPydanticの`ValidationError`が発生します。最初のエラーには`ImproperlyConfigured: Requested setting NINJA_PAGINATION_CLASS, but settings are not configured.`と表示されます。
